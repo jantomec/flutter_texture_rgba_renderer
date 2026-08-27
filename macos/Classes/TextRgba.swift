@@ -8,6 +8,7 @@
 import Foundation
 import FlutterMacOS
 import CoreVideo
+import VideoToolbox
 
 @objc public class TextRgba: NSObject, FlutterTexture {
     public var textureId: Int64 = -1
@@ -70,6 +71,62 @@ import CoreVideo
     }
     
     
+    // Zero-copy path: the caller hands over a decoded CVPixelBuffer (any
+    // format VideoToolbox produces, typically NV12). Flutter's macOS embedder
+    // composites 32BGRA only, so other formats are converted on the fly with a
+    // VTPixelTransferSession into an IOSurface-backed pooled buffer - no CPU
+    // pixel work either way.
+    private var transferSession: VTPixelTransferSession?
+    private var bgraPool: CVPixelBufferPool?
+    private var bgraPoolSize: (Int, Int) = (0, 0)
+
+    private func toBGRA(_ src: CVPixelBuffer) -> CVPixelBuffer? {
+        if CVPixelBufferGetPixelFormatType(src) == kCVPixelFormatType_32BGRA {
+            return src
+        }
+        let w = CVPixelBufferGetWidth(src)
+        let h = CVPixelBufferGetHeight(src)
+        if transferSession == nil {
+            VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transferSession)
+        }
+        guard let session = transferSession else { return nil }
+        if bgraPool == nil || bgraPoolSize != (w, h) {
+            let attrs: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: w,
+                kCVPixelBufferHeightKey as String: h,
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            ]
+            var pool: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool)
+            bgraPool = pool
+            bgraPoolSize = (w, h)
+        }
+        guard let pool = bgraPool else { return nil }
+        var dst: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &dst) == kCVReturnSuccess,
+              let out = dst else { return nil }
+        guard VTPixelTransferSessionTransferImage(session, from: src, to: out) == noErr else {
+            return nil
+        }
+        return out
+    }
+
+    @objc public func markPixelBufferAvailable(pixbuf: CVPixelBuffer) -> Bool {
+        queue.sync {
+            guard let bgra = toBGRA(pixbuf) else { return false }
+            self.data = bgra
+            self.width = CVPixelBufferGetWidth(bgra)
+            self.height = CVPixelBufferGetHeight(bgra)
+            if textureId != -1 {
+                registry?.textureFrameAvailable(textureId)
+                return true
+            }
+            return false
+        }
+    }
+
     @objc public func markFrameAvaliable(data: Data, width: Int, height: Int, stride_align: Int) -> Bool {
         data.withUnsafeBytes { buffer in
             markFrameAvaliableRaw(
