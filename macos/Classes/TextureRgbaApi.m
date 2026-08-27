@@ -19,14 +19,12 @@ void FlutterRgbaRendererPluginOnRgba(void* texture_rgba_ptr, const uint8_t* buff
     [texture_rgba markFrameAvaliableRawWithBuffer:buffer len:len width:width height:height stride_align: stride_align];
 }
 
-/// Zero-copy: takes ownership of one retain on `pixel_buffer` (a
-/// CVPixelBufferRef) and releases it after the texture has taken what it
-/// needs.
+/// Zero-copy: `pixel_buffer` (a CVPixelBufferRef) is borrowed for the
+/// duration of the call; the texture retains what it needs. The caller keeps
+/// ownership and releases its reference afterwards.
 void FlutterRgbaRendererPluginOnPixelBuffer(void* texture_rgba_ptr, void* pixel_buffer) {
     TextRgba* texture_rgba = (__bridge TextRgba *)(texture_rgba_ptr);
-    CVPixelBufferRef buf = (CVPixelBufferRef)pixel_buffer;
-    [texture_rgba markPixelBufferAvailableWithPixbuf:buf];
-    CVPixelBufferRelease(buf);
+    [texture_rgba markPixelBufferAvailableWithPixbuf:(CVPixelBufferRef)pixel_buffer];
 }
 
 #if __cplusplus
